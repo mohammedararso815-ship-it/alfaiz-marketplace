@@ -24,14 +24,33 @@ let ADMIN_PASSKEY = process.env.ADMIN_PASSKEY || 'ALFAIZ-ADMIN-2026';
 
 const stripe = STRIPE_SECRET_KEY ? new Stripe(STRIPE_SECRET_KEY) : null;
 
+// Resolve DATA_DIR for Render / persistent disks (fallback to local server/root)
+const configuredDataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : '';
 const rootDbPath = path.resolve(__dirname, '..', 'alfaiz_marketplace.db');
 const serverDbPath = path.resolve(__dirname, 'alfaiz_marketplace.db');
-const dbPath = fs.existsSync(rootDbPath) ? rootDbPath : serverDbPath;
+
+let dataDir = configuredDataDir;
+if (!dataDir) {
+  if (fs.existsSync(rootDbPath)) dataDir = path.resolve(__dirname, '..');
+  else if (fs.existsSync(serverDbPath)) dataDir = __dirname;
+  else dataDir = __dirname;
+}
+fs.mkdirSync(dataDir, { recursive: true });
+
+const dbPath = path.join(dataDir, 'alfaiz_marketplace.db');
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 
-const uploadsDir = path.resolve(__dirname, 'uploads');
+const uploadsDir = path.join(dataDir, 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
+
+// Resolve client directory whether copied into server/client or kept at ../client
+const serverClientDir = path.resolve(__dirname, 'client');
+const rootClientDir = path.resolve(__dirname, '..', 'client');
+const publicDir = path.resolve(__dirname, '..', 'public');
+const clientDir = fs.existsSync(path.join(serverClientDir, 'index.html'))
+  ? serverClientDir
+  : (fs.existsSync(path.join(rootClientDir, 'index.html')) ? rootClientDir : serverClientDir);
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -465,7 +484,6 @@ function replaceDuplicateTracksuitWithOxfordShirts() {
   }
 }
 
-// Keep at most 2 copies of Cozy Cloud Over-the-Knee Plush Slipper Socks – Heather Grey
 function deduplicateCozyCloudProducts() {
   const rows = db.prepare(`
     SELECT id
@@ -778,6 +796,7 @@ function postOrderRevenueJournal(order) {
   tx();
 }
 
+// Stripe webhook must come before express.json()
 app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req, res) => {
   if (!stripe || !STRIPE_WEBHOOK_SECRET) {
     return res.status(500).json({ error: 'Stripe or STRIPE_WEBHOOK_SECRET is not configured.' });
@@ -821,8 +840,6 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(uploadsDir));
-
-const clientDir = path.resolve(__dirname, '..', 'client');
 app.use(express.static(clientDir));
 
 function authenticateToken(req, res, next) {
@@ -837,7 +854,13 @@ function authenticateToken(req, res, next) {
   }
 }
 
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'alfaiz-server', port: PORT }));
+app.get('/', (req, res, next) => {
+  const indexPath = path.join(clientDir, 'index.html');
+  if (fs.existsSync(indexPath)) return res.sendFile(indexPath);
+  return next();
+});
+
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'alfaiz-server', port: PORT, dataDir }));
 
 app.post('/api/auth/register', (req, res) => {
   const { name, full_name, email, password, phone } = req.body || {};
@@ -1346,11 +1369,19 @@ app.post('/api/admin/change-passkey', requireAdminPasskey, (req, res) => {
 });
 
 app.get('/track.html', (req, res) => {
-  const clientTrack = path.resolve(__dirname, '..', 'client', 'track.html');
-  const publicTrack = path.resolve(__dirname, '..', 'public', 'track.html');
-  if (fs.existsSync(clientTrack)) return res.sendFile(clientTrack);
-  if (fs.existsSync(publicTrack)) return res.sendFile(publicTrack);
+  const candidates = [
+    path.join(clientDir, 'track.html'),
+    path.resolve(__dirname, 'client', 'track.html'),
+    path.resolve(__dirname, '..', 'client', 'track.html'),
+    path.join(publicDir, 'track.html')
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (found) return res.sendFile(found);
   return res.status(404).send('track.html hin argamne.');
+});
+
+app.use((req, res) => {
+  res.status(404).json({ error: `Cannot ${req.method} ${req.originalUrl}` });
 });
 
 app.use((err, req, res, next) => {
@@ -1359,7 +1390,7 @@ app.use((err, req, res, next) => {
 });
 
 const server = app.listen(PORT, () => {
-  console.log(`ALFAIZ server running on http://localhost:${PORT}`);
+  console.log(`ALFAIZ server running on http://localhost:${PORT} (dataDir=${dataDir})`);
 });
 
 function shutdown() {
