@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://alfaizmarket-com.onrender.com/sitemap.xml
