@@ -840,6 +840,17 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), (req
 app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 app.use('/uploads', express.static(uploadsDir));
+
+// Serve robots.txt with explicit allow rules before express.static so crawlers are not blocked
+app.get('/robots.txt', (req, res) => {
+  const baseUrl = PUBLIC_BASE_URL.startsWith('http')
+    ? PUBLIC_BASE_URL
+    : 'https://alfaizmarket-com.onrender.com';
+  return res.type('text/plain').send(
+    `User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`
+  );
+});
+
 app.use(express.static(clientDir));
 
 function authenticateToken(req, res, next) {
